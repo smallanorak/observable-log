@@ -1,0 +1,78 @@
+# observable-log 平台配置示例
+# 复制为 /etc/observable-log/log.yaml 后按实际环境修改；密钥通过 log.env 注入。
+
+server:
+  host: 127.0.0.1
+  port: 8090
+  base_path: /logs
+  public_url: ""
+  trusted_proxies:
+    - 127.0.0.1
+
+storage:
+  data_dir: /var/lib/observable-log
+  retention_days:
+    logs: 7
+    metrics: 7
+    health: 7
+    alerts: 30
+    deployments: 90
+    audit: 30
+  max_db_mb: 1024
+  max_service_log_mb: 200
+
+collector:
+  poll_interval_ms: 1000
+  batch_size: 200
+  max_read_bytes: 2097152
+  max_line_bytes: 65536
+  max_queue_size: 20000
+  replay_from_start: false
+
+health:
+  worker_threads: 4
+  default_interval_sec: 30
+  default_timeout_sec: 3
+  default_failure_threshold: 2
+
+metrics:
+  sample_interval_sec: 15
+  rollup_interval_sec: 60
+  host_mount_point: /
+
+alerts:
+  evaluate_interval_sec: 5
+  default_cooldown_sec: 600
+  max_evaluation_ms: 2000
+
+auth:
+  session_ttl_hours: 12
+  cookie_secure: true
+  cookie_same_site: lax
+  login_rate_limit: 5/min
+  max_failed_logins: 10
+  lockout_minutes: 15
+
+notifications:
+  - name: default
+    type: webhook
+    url: ${LOG_NOTIFY_WEBHOOK_URL}
+    timeout_sec: 5
+  - name: email
+    type: smtp
+    host: smtp.example.com
+    port: 465
+    username: ${LOG_SMTP_USER}
+    password: ${LOG_SMTP_PASS}
+    from: log@example.com
+    to:
+      - ops@example.com
+
+ui:
+  refresh_interval_sec: 10
+  default_log_range_minutes: 60
+  resource_default_range_minutes: 60
+  self_default_range_minutes: 60
+  chart_max_points: 720
+  max_export_rows: 10000
+  max_export_hours: 24

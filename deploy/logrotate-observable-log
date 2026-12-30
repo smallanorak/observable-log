@@ -1,0 +1,13 @@
+# /etc/logrotate.d/observable-log
+# 平台自身日志由 systemd 持有追加文件描述符，保留 copytruncate 例外。
+# 业务服务日志应优先使用 create 并在 postrotate 中让服务重新打开日志。
+/var/log/observable-log/platform.log {
+    daily
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su observable-log observable-log
+}

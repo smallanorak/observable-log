@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+
+# 本地配置与运行数据
+*.local.yaml
+log.env
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# 临时文件
+*.tmp
+.DS_Store
+Thumbs.db

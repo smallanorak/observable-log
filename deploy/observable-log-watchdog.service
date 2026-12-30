@@ -1,0 +1,18 @@
+[Unit]
+Description=Observable Log Platform External Watchdog
+After=network.target
+
+[Service]
+Type=oneshot
+User=observable-log
+Group=observable-log
+EnvironmentFile=/etc/observable-log/log.env
+WorkingDirectory=/opt/observable-log/app
+StateDirectory=observable-log-watchdog
+ExecStart=/opt/observable-log/bin/watchdog.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/opt/observable-log /etc/observable-log
+ReadWritePaths=/var/lib/observable-log-watchdog

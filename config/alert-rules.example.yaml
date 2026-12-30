@@ -1,0 +1,233 @@
+# 告警规则示例
+# 复制为 /etc/observable-log/alert-rules.yaml 后按实际服务调整。
+# service: "*" 表示对服务目录中的每个服务分别评估。
+
+rules:
+  - id: service-unhealthy
+    name: 服务健康检查失败
+    description: 服务健康检查连续失败达到阈值。
+    severity: critical
+    type: health
+    service: "*"
+    condition:
+      consecutive_failures: 2
+    for_sec: 0
+    cooldown_sec: 600
+    notify:
+      - default
+    runbook: 检查服务端口、systemd 状态和健康检查接口。
+
+  - id: service-down
+    name: 服务进程或端口异常
+    description: systemd 单元不是 active 或端口未监听。
+    severity: critical
+    type: health
+    service: "*"
+    condition:
+      systemd_inactive: true
+      port_closed: true
+    for_sec: 0
+    cooldown_sec: 300
+    notify:
+      - default
+    runbook: 查看 systemctl status 和服务日志。
+
+  - id: disk-usage-high
+    name: 主机磁盘使用率过高
+    description: 根分区使用率持续高于 85%。
+    severity: high
+    type: metric
+    service: _host
+    condition:
+      metric: disk_used_percent
+      operator: ">="
+      value: 85
+      window_sec: 300
+    for_sec: 300
+    cooldown_sec: 1800
+    notify:
+      - default
+    runbook: 查看 /var/log、数据库和构建产物占用并清理。
+
+  - id: disk-usage-critical
+    name: 主机磁盘空间严重不足
+    description: 根分区使用率达到 92%。
+    severity: critical
+    type: metric
+    service: _host
+    condition:
+      metric: disk_used_percent
+      operator: ">="
+      value: 92
+      window_sec: 60
+    for_sec: 0
+    cooldown_sec: 300
+    notify:
+      - default
+    runbook: 立即清理日志和构建产物，确认数据库占用。
+
+  - id: mem-usage-high
+    name: 主机内存使用率过高
+    description: 内存使用率持续高于 90%。
+    severity: medium
+    type: metric
+    service: _host
+    condition:
+      metric: mem_used_percent
+      operator: ">="
+      value: 90
+      window_sec: 300
+    for_sec: 300
+    cooldown_sec: 1800
+    notify:
+      - default
+    runbook: 查看进程内存排名和 JVM 堆配置。
+
+  - id: error-log-burst
+    name: 错误日志突增
+    description: 5 分钟内 ERROR 日志达到 20 条。
+    severity: medium
+    type: log_count
+    service: "*"
+    condition:
+      level: ERROR
+      count: 20
+      window_sec: 300
+    for_sec: 0
+    cooldown_sec: 600
+    notify:
+      - default
+    runbook: 在服务详情按 ERROR 过滤并检查最近发布。
+
+  - id: service-no-log
+    name: 服务无新日志
+    description: 服务连续 10 分钟没有新日志写入。
+    severity: medium
+    type: no_log
+    service: "*"
+    condition:
+      window_sec: 600
+    for_sec: 0
+    cooldown_sec: 1800
+    notify:
+      - default
+    runbook: 检查服务是否停止、日志路径是否变化或采集是否停滞。
+
+  - id: deploy-failed
+    name: 发布失败或回滚
+    description: 最近一次发布结果为 failed 或 rolled_back。
+    severity: high
+    type: deploy
+    service: "*"
+    condition:
+      statuses:
+        - failed
+        - rolled_back
+    for_sec: 0
+    cooldown_sec: 600
+    notify:
+      - default
+    runbook: 打开部署平台查看发布日志和回滚原因。
+
+  - id: cert-expiry
+    name: HTTPS 证书即将到期
+    description: 证书剩余有效期小于 14 天。
+    severity: medium
+    type: cert
+    service: "*"
+    condition:
+      host: www.example.com
+      port: 443
+      threshold_days: 14
+    for_sec: 0
+    cooldown_sec: 86400
+    notify:
+      - default
+    runbook: 检查证书续期任务并执行手动续期。
+
+  - id: log-ingest-stalled
+    name: 日志采集停滞
+    description: 平台最近一次成功采集距现在超过 5 分钟。
+    severity: medium
+    type: metric
+    service: _log
+    condition:
+      metric: log_ingest_lag_ms
+      operator: ">="
+      value: 300000
+      window_sec: 60
+    for_sec: 60
+    cooldown_sec: 600
+    notify:
+      - default
+    runbook: 查看平台日志、日志文件权限和采集偏移状态。
+
+  - id: log-db-size-high
+    name: 观测数据库接近上限
+    description: 数据库大小达到存储上限的 85%。
+    severity: high
+    type: metric
+    service: _log
+    condition:
+      metric: log_db_size_mb
+      operator: ">="
+      percent_of: storage.max_db_mb
+      ratio: 0.85
+      window_sec: 60
+    for_sec: 300
+    cooldown_sec: 1800
+    notify:
+      - default
+    runbook: 查看各服务日志占用并调整保留策略或配额。
+
+  - id: log-truncated
+    name: 日志文件被截断
+    description: 最近 1 分钟检测到日志文件截断或 copytruncate，采集偏移已重置。
+    severity: medium
+    type: metric
+    service: _log
+    condition:
+      metric: log_truncation_events
+      operator: ">="
+      value: 1
+      aggregation: max
+      window_sec: 60
+    for_sec: 0
+    cooldown_sec: 1800
+    notify:
+      - default
+    runbook: 检查该服务的 logrotate 配置；优先改为 create 并在 postrotate 中让服务重新打开日志文件，确认是否丢失关键日志。
+
+  - id: log-resource-high
+    name: 可观测日志平台进程内存过高
+    description: 平台进程 RSS 达到 220MB 并持续 5 分钟。
+    severity: high
+    type: metric
+    service: _log
+    condition:
+      metric: log_process_rss_mb
+      operator: ">="
+      value: 220
+      window_sec: 300
+    for_sec: 300
+    cooldown_sec: 1800
+    notify:
+      - default
+    runbook: 检查数据库写入、清理任务和 SSE 连接数，必要时重启平台并排查日志量增长。
+
+  - id: log-cpu-high
+    name: 可观测日志平台进程 CPU 过高
+    description: 平台进程 CPU 使用率达到 50% 并持续 5 分钟。
+    severity: high
+    type: metric
+    service: _log
+    condition:
+      metric: log_process_cpu_percent
+      operator: ">="
+      value: 50
+      window_sec: 300
+    for_sec: 300
+    cooldown_sec: 1800
+    notify:
+      - default
+    runbook: 检查日志量突增、查询负载、清理任务和 SSE 连接数，避免平台占用影响业务进程。

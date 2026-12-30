@@ -1,0 +1,70 @@
+# 服务目录示例
+# 复制为 /etc/observable-log/services.yaml 后按实际部署填写。
+# id 必须唯一，日志路径必须在允许的白名单根目录内。
+
+services:
+  - id: demo-api
+    name: Demo API
+    group: backend
+    owner: backend-team
+    description: 示例 Spring Boot 后端
+    systemd_unit: demo-api.service
+    deploy_service: demo-api
+    log_paths:
+      - /var/log/apps/demo-api.log
+    health:
+      type: http
+      url: http://127.0.0.1:8081/actuator/health
+      expected_status: 200
+      timeout_sec: 3
+      interval_sec: 30
+      failure_threshold: 2
+    tags:
+      - api
+      - java
+    log_format: auto
+
+  - id: demo-web
+    name: Demo Web
+    group: frontend
+    owner: frontend-team
+    description: 示例静态站点，通过 nginx 提供服务
+    systemd_unit: nginx.service
+    deploy_service: demo-web
+    log_paths:
+      - /var/log/nginx/demo.access.log
+      - /var/log/nginx/demo.error.log
+    health:
+      type: http
+      url: http://127.0.0.1/healthz
+      expected_status: 200
+      timeout_sec: 3
+      interval_sec: 60
+      failure_threshold: 3
+    tags:
+      - web
+      - static
+    log_format: nginx
+
+  - id: demo-worker
+    name: Demo Worker
+    group: backend
+    owner: backend-team
+    description: 示例后台任务服务，无 HTTP 健康接口
+    systemd_unit: demo-worker.service
+    deploy_service: demo-worker
+    log_paths:
+      - /var/log/apps/demo-worker.log
+    health:
+      type: systemd
+      interval_sec: 30
+      timeout_sec: 3
+      failure_threshold: 2
+    tags:
+      - worker
+    log_format: auto
+
+# 日志路径白名单，配置中的 log_paths 必须位于这些目录下
+log_roots:
+  - /var/log/apps
+  - /var/log/nginx

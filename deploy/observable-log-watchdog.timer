@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Observable Log Platform Watchdog Every Minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+AccuracySec=10s
+Unit=observable-log-watchdog.service
+
+[Install]
+WantedBy=timers.target

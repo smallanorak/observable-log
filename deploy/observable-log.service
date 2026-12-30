@@ -1,0 +1,38 @@
+[Unit]
+Description=可观测日志平台
+After=network.target
+Wants=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=60
+TimeoutStartSec=30
+User=observable-log
+Group=observable-log
+WorkingDirectory=/opt/observable-log/app
+EnvironmentFile=/etc/observable-log/log.env
+ExecStart=/opt/observable-log/.venv/bin/uvicorn observable_log.main:app --host 127.0.0.1 --port 8090 --workers 1 --log-level warning
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadOnlyPaths=/opt/observable-log /etc/observable-log /var/log/apps /var/log/nginx
+ReadWritePaths=/var/lib/observable-log /var/log/observable-log
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+StandardOutput=append:/var/log/observable-log/platform.log
+StandardError=append:/var/log/observable-log/platform.log
+
+[Install]
+WantedBy=multi-user.target
