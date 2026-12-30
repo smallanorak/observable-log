@@ -5,7 +5,7 @@
 `Python 3.11+` · `FastAPI` · `SQLite WAL + FTS5` · `原生 HTML/CSS/JS + SVG` · `MIT`
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![version](https://img.shields.io/badge/version-1.0.0--dev-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-1.0.2-blue)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab)](requirements.txt)
 [![GitHub](https://img.shields.io/badge/GitHub-smallanorak%2Fobservable--log-181717?logo=github)](https://github.com/smallanorak/observable-log)
 [![Gitee](https://img.shields.io/badge/Gitee-cxb--work%2Fobservable--log-C71D23?logo=gitee)](https://gitee.com/cxb-work/observable-log)
@@ -41,14 +41,27 @@
 | 安全 | 本地账号登录、PBKDF2-HMAC-SHA256、会话 Cookie、CSRF、admin / operator / viewer 角色、登录限流、审计日志 |
 | 轻量部署 | 单进程，无外部依赖，systemd `Type=notify` + `WatchdogSec`，看门狗独立进程外兜底，资源限制 256MB |
 
+## 界面预览
+
+| 日志工作区 | 总览 |
+|---|---|
+| ![日志工作区](docs/screenshots/logs-workspace.png) | ![总览](docs/screenshots/overview.png) |
+
+| 资源趋势 | 平台自检 |
+|---|---|
+| ![资源趋势](docs/screenshots/resources.png) | ![平台自检](docs/screenshots/self-health.png) |
+
+![服务概览](docs/screenshots/service-overview.png)
+
 ## 界面与使用路径
 
+- **日志**：独立日志工作区，左侧按服务筛选，默认展示最近 7 天；支持级别、关键词、实时 SSE、上下文查看与加载更多。
 - **总览**：所有服务健康状态、活跃告警、最近发布、最近错误一目了然。
 - **资源趋势**：主机、平台自身、业务服务的资源曲线，可叠加告警阈值线。
 - **告警中心**：按状态筛选，确认、静默、关闭告警。
 - **平台自检**：查看平台自身的 CPU、内存、数据库、采集延迟和清理记录。
 - **设置与用户**：用户管理、配置热重载、审计日志、配置状态。
-- **服务详情**：日志列表、过滤、上下文、实时 SSE、健康检查、发布记录和告警。
+- **服务详情**：拆分为「日志」和「服务概览」两个 Tab，从总览点击服务默认进入日志页；服务概览页展示健康检查、发布记录和告警。
 
 入口沿用 `/logs/`，可直接挂到现有 nginx 反向代理下。
 
