@@ -201,9 +201,11 @@
 
   /* ---------- SVG 图表 ---------- */
   function fmtAxis(v) {
-    if (Math.abs(v) >= 1000) return (v / 1000).toFixed(v % 1000 === 0 ? 0 : 1) + "k";
-    if (Math.abs(v) >= 100) return v.toFixed(0);
-    if (Math.abs(v) >= 10) return v.toFixed(1);
+    const a = Math.abs(v);
+    if (a >= 1000) return (v / 1000).toFixed(a % 1000 === 0 ? 0 : 1) + "k";
+    if (a >= 10) return v.toFixed(0);
+    if (a >= 1) return v.toFixed(a % 1 === 0 ? 0 : 1);
+    if (a === 0) return "0";
     return v.toFixed(2);
   }
   function chartSvg(points, opts) {
