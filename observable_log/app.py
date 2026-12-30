@@ -158,11 +158,12 @@ def create_app(
         systemd = SystemdNotifier()
         app.state.systemd = systemd
         systemd.ready()
-        systemd.start(lambda: app.state.loop_tick)
 
         async def heartbeat_loop() -> None:
             while True:
                 app.state.loop_tick = time.monotonic()
+                # 在 FastAPI 主事件循环线程发送，确保 NotifyAccess=main 接受
+                systemd.watchdog()
                 await asyncio.sleep(5)
 
         hb_task = asyncio.create_task(heartbeat_loop())
