@@ -12,6 +12,7 @@
     resource: { service: "_host", rangeMs: 3600000, step: "auto" },
     alertsTab: "active",
     servicesCache: null,
+    logs: { service: null, rangeMs: 7 * 86400000, level: "", q: "", live: false, serviceFilter: "" },
   };
 
   const SERVICE_METRICS = {
@@ -123,7 +124,7 @@
         if (!res.ok) throw new Error((data.error && data.error.message) || "登录失败");
         state.user = data.user; state.csrf = data.csrf_token;
         showApp();
-        if (!location.hash) location.hash = "#/overview";
+        if (!location.hash) location.hash = "#/logs";
         route();
       } catch (e) {
         err.textContent = e.message; err.classList.remove("hidden");
@@ -141,7 +142,7 @@
       const me = await api("/api/me");
       state.user = me; state.csrf = me.csrf_token;
       showApp();
-      if (!location.hash) location.hash = "#/overview";
+      if (!location.hash) location.hash = "#/logs";
       route();
     } catch (_) { showLogin(); }
   }
@@ -159,13 +160,21 @@
     closeLogStream(); clearRefresh();
     const { path, query } = parseHash();
     let navKey = path.split("/")[0];
+    if (navKey === "services") navKey = "logs";
+    state.route = navKey;
     $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.route === navKey));
     const content = $("#content");
     content.innerHTML = `<div class="empty">加载中…</div>`;
     if (path.startsWith("services/")) {
       const id = decodeURIComponent(path.slice("services/".length));
-      setTitle("服务详情", id);
-      renderServiceDetail(id).catch(showPageError);
+      const tab = query.get("tab") || "logs";
+      setTitle(tab === "overview" ? "服务概览" : "服务日志", id);
+      renderServiceDetail(id, tab).catch(showPageError);
+    } else if (path === "logs") {
+      const service = query.get("service");
+      if (service) state.logs.service = service;
+      setTitle("日志", "选择服务后查看日志、搜索与实时跟踪");
+      renderLogs().catch(showPageError);
     } else if (path === "resources") {
       const service = query.get("service");
       if (service) state.resource.service = service;
@@ -191,66 +200,113 @@
   }
 
   /* ---------- SVG 图表 ---------- */
+  function fmtAxis(v) {
+    if (Math.abs(v) >= 1000) return (v / 1000).toFixed(v % 1000 === 0 ? 0 : 1) + "k";
+    if (Math.abs(v) >= 100) return v.toFixed(0);
+    if (Math.abs(v) >= 10) return v.toFixed(1);
+    return v.toFixed(2);
+  }
   function chartSvg(points, opts) {
     opts = opts || {};
-    const W = opts.width || 720, H = opts.height || 190;
-    const pad = opts.spark ? { l: 2, r: 2, t: 2, b: 2 } : { l: 46, r: 14, t: 12, b: 24 };
+    const W = opts.width || 720, H = opts.height || 210;
+    const pad = opts.spark ? { l: 2, r: 2, t: 2, b: 2 } : { l: 56, r: 18, t: 18, b: 26 };
     const thresholds = opts.thresholds || [];
-    const values = points.map((p) => Number(p.avg));
-    thresholds.forEach((t) => { if (typeof t.value === "number") values.push(t.value); });
-    if (!values.length) return `<div class="empty">暂无数据</div>`;
-    let min = Math.min(...values), max = Math.max(...values);
-    if (min === max) { const d = Math.abs(min) || 1; min -= d * 0.1; max += d * 0.1; }
-    const span = max - min; min -= span * 0.08; max += span * 0.08;
+    const vals = points.map((p) => Number(p.avg)).filter((v) => Number.isFinite(v));
+    if (!vals.length) return `<div class="empty">暂无数据</div>`;
+    const dataMin = Math.min(...vals), dataMax = Math.max(...vals);
+    let min = dataMin, max = dataMax;
+    if (min === max) { const d = Math.abs(min) || 1; min -= d * 0.15; max += d * 0.15; }
+    else { const s = max - min; min -= s * 0.18; max += s * 0.18; }
+    if (dataMin >= 0 && min < 0) min = 0;
+    if (dataMax <= 0 && max > 0) max = 0;
+    // 按数据自身范围取整刻度，避免阈值远高于数据时把曲线压成一条直线
+    let axisMin = min, axisMax = max, ticks = [];
+    if (!opts.spark) {
+      const rough = (max - min) / 4;
+      const mag = Math.pow(10, Math.floor(Math.log10(rough || 1)));
+      const norm = rough / mag;
+      const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+      axisMin = Math.floor(min / step) * step;
+      axisMax = Math.ceil(max / step) * step;
+      if (dataMin >= 0 && axisMin < 0) axisMin = 0;
+      const count = Math.max(2, Math.round((axisMax - axisMin) / step));
+      for (let i = 0; i <= count; i++) ticks.push(axisMin + ((axisMax - axisMin) * i) / count);
+      min = axisMin; max = axisMax;
+    }
     const plotW = W - pad.l - pad.r, plotH = H - pad.t - pad.b;
     const x = (i) => pad.l + (points.length <= 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
-    const y = (v) => pad.t + (1 - (v - min) / (max - min)) * plotH;
+    const y = (v) => pad.t + (1 - (v - min) / (max - min || 1)) * plotH;
     const color = opts.color || "#1f7a8c";
-    const fmt = (v) => {
-      if (Math.abs(v) >= 1000) return (v / 1000).toFixed(1) + "k";
-      return v.toFixed(Math.abs(v) < 10 ? 2 : 1);
-    };
+    const fmt = (v) => fmtVal(v);
     let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" preserveAspectRatio="none">`;
     if (!opts.spark) {
-      for (let i = 0; i <= 3; i++) {
-        const gy = pad.t + (plotH * i) / 3;
-        const gv = max - ((max - min) * i) / 3;
-        svg += `<line x1="${pad.l}" y1="${gy}" x2="${W - pad.r}" y2="${gy}" stroke="#eef2f6" stroke-width="1"/>`;
-        svg += `<text x="${pad.l - 6}" y="${gy + 4}" text-anchor="end" font-size="10" fill="#7b8a9a">${esc(fmt(gv))}</text>`;
-      }
+      ticks.forEach((tv) => {
+        const gy = y(tv);
+        svg += `<line x1="${pad.l}" y1="${gy.toFixed(1)}" x2="${W - pad.r}" y2="${gy.toFixed(1)}" stroke="#eef2f6" stroke-width="1"/>`;
+        svg += `<text x="${pad.l - 7}" y="${(gy + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#7b8a9a">${esc(fmtAxis(tv))}</text>`;
+      });
       const tickCount = Math.min(4, points.length);
       for (let i = 0; i < tickCount; i++) {
         const idx = tickCount === 1 ? 0 : Math.round((i * (points.length - 1)) / (tickCount - 1));
         const tx = x(idx);
         const label = new Date(points[idx].ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-        svg += `<text x="${tx}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === tickCount - 1 ? "end" : "middle"}" font-size="10" fill="#7b8a9a">${esc(label)}</text>`;
+        svg += `<text x="${tx}" y="${H - 7}" text-anchor="${i === 0 ? "start" : i === tickCount - 1 ? "end" : "middle"}" font-size="10.5" fill="#7b8a9a">${esc(label)}</text>`;
       }
       thresholds.forEach((t) => {
         if (typeof t.value !== "number" || t.value < min || t.value > max) return;
         const ty = y(t.value);
-        svg += `<line x1="${pad.l}" y1="${ty}" x2="${W - pad.r}" y2="${ty}" stroke="${t.severity === "critical" ? "#d04545" : "#d88a1f"}" stroke-width="1" stroke-dasharray="4 4"/>`;
-        svg += `<text x="${W - pad.r}" y="${ty - 3}" text-anchor="end" font-size="10" fill="${t.severity === "critical" ? "#d04545" : "#d88a1f"}">${esc(t.name || "")} ${esc(fmt(t.value))}</text>`;
+        const tc = t.severity === "critical" ? "#d04545" : "#d88a1f";
+        svg += `<line x1="${pad.l}" y1="${ty.toFixed(1)}" x2="${W - pad.r}" y2="${ty.toFixed(1)}" stroke="${tc}" stroke-width="1" stroke-dasharray="4 4"/>`;
+        svg += `<text x="${W - pad.r}" y="${(ty - 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${tc}">${esc(t.name || "阈值")} ${esc(fmt(t.value))}${esc(opts.unit || "")}</text>`;
       });
     }
     const dPath = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(Number(p.avg)).toFixed(1)}`).join(" ");
-    svg += `<path d="${dPath}" fill="none" stroke="${color}" stroke-width="${opts.spark ? 1.5 : 2}" stroke-linejoin="round" stroke-linecap="round"/>`;
     if (!opts.spark && points.length > 1) {
       const area = `${dPath} L${x(points.length - 1).toFixed(1)},${(pad.t + plotH).toFixed(1)} L${x(0).toFixed(1)},${(pad.t + plotH).toFixed(1)} Z`;
       svg += `<path d="${area}" fill="${color}" opacity="0.08"/>`;
     }
+    svg += `<path d="${dPath}" fill="none" stroke="${color}" stroke-width="${opts.spark ? 1.5 : 2}" stroke-linejoin="round" stroke-linecap="round"/>`;
     if (!opts.spark) {
       points.forEach((p, i) => {
         svg += `<circle cx="${x(i).toFixed(1)}" cy="${y(Number(p.avg)).toFixed(1)}" r="2" fill="${color}"><title>${esc(fmtTime(p.ts))}\n${esc(fmt(p.avg))}${esc(opts.unit || "")}</title></circle>`;
       });
+      if (points.length) {
+        const li = points.length - 1, lp = points[li], lx = x(li), ly = y(Number(lp.avg));
+        const anchor = lx > W - 90 ? "end" : "middle";
+        const label = `${fmt(lp.avg)}${opts.unit || ""}`;
+        svg += `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="4" fill="${color}" stroke="#fff" stroke-width="1.5"/>`;
+        svg += `<text x="${(lx + (anchor === "end" ? 0 : 0)).toFixed(1)}" y="${Math.max(12, ly - 9).toFixed(1)}" text-anchor="${anchor}" font-size="11" font-weight="700" fill="${color}">${esc(label)}</text>`;
+      }
     }
     svg += `</svg>`;
     return svg;
   }
 
+  function chartStats(points) {
+    const vals = points.map((p) => Number(p.avg)).filter((v) => Number.isFinite(v));
+    if (!vals.length) return "";
+    const latest = vals[vals.length - 1];
+    const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+    return { latest, avg, min: Math.min(...vals), max: Math.max(...vals) };
+  }
+  function chartMetaHtml(points, thresholds, unit) {
+    const s = chartStats(points);
+    if (!s) return "";
+    const th = (thresholds || []).map((t) => `阈值 ${esc(fmtVal(t.value))}${esc(unit || "")}`).join(" · ");
+    return `<div class="chart-stats">
+      <span>最新 <b>${esc(fmtVal(s.latest))}${esc(unit || "")}</b></span>
+      <span>平均 <b>${esc(fmtVal(s.avg))}${esc(unit || "")}</b></span>
+      <span>最小 <b>${esc(fmtVal(s.min))}${esc(unit || "")}</b></span>
+      <span>最大 <b>${esc(fmtVal(s.max))}${esc(unit || "")}</b></span>
+      ${th ? `<span class="chart-threshold">${th}</span>` : ""}
+    </div>`;
+  }
+
   function chartCard(title, points, thresholds, unit, color) {
-    const latest = points.length ? points[points.length - 1].avg : null;
+    const s = chartStats(points);
     return `<div class="chart-box">
-      <div class="chart-title"><strong>${esc(title)}</strong><span>最新：${esc(fmtVal(latest))}${esc(unit || "")}</span></div>
+      <div class="chart-title"><strong>${esc(title)}</strong><span>最新：${esc(s ? fmtVal(s.latest) : "-")}${esc(unit || "")}</span></div>
+      ${chartMetaHtml(points, thresholds, unit)}
       ${chartSvg(points, { thresholds: thresholds || [], unit: unit || "", color: color || "#1f7a8c" })}
     </div>`;
   }
@@ -275,9 +331,9 @@
       </div>`;
     const trendCards = `
       <div class="grid c3 page-section">
-        <div class="card"><h4>CPU 近 24 小时</h4>${sparkline(trends.cpu_percent || [])}</div>
-        <div class="card"><h4>内存近 24 小时</h4>${sparkline(trends.mem_used_percent || [])}</div>
-        <div class="card"><h4>磁盘近 24 小时</h4>${sparkline(trends.disk_used_percent || [])}</div>
+        <div class="card"><h4>CPU 近 24 小时 · 最新 ${esc(fmtVal((chartStats(trends.cpu_percent || []) || {}).latest))}%</h4>${sparkline(trends.cpu_percent || [])}</div>
+        <div class="card"><h4>内存近 24 小时 · 最新 ${esc(fmtVal((chartStats(trends.mem_used_percent || []) || {}).latest))}%</h4>${sparkline(trends.mem_used_percent || [])}</div>
+        <div class="card"><h4>磁盘近 24 小时 · 最新 ${esc(fmtVal((chartStats(trends.disk_used_percent || []) || {}).latest))}%</h4>${sparkline(trends.disk_used_percent || [])}</div>
       </div>`;
     const rows = (d.service_items || []).map((svc) => `
       <tr class="clickable" onclick="location.hash='#/services/${encodeURIComponent(svc.id)}'">
@@ -294,7 +350,7 @@
       <tr><td class="small nowrap">${fmtTime(x.ts, true)}</td><td>${esc(x.service_id)}</td><td>${esc(x.version || "-")}</td><td>${esc(x.status || "-")}</td><td>${esc(x.operator || "-")}</td></tr>`).join("");
     $("#content").innerHTML = `${kpis}${trendCards}
       <div class="page-section card">
-        <div class="section-head"><h3>服务列表</h3><span class="muted small">点击行查看服务详情与日志</span></div>
+        <div class="section-head"><h3>服务列表</h3><span class="muted small">点击行进入该服务的日志页，页面内可切到服务概览</span></div>
         <div class="table-wrap"><table><thead><tr><th>服务</th><th>状态</th><th>活跃告警</th><th>最近正常</th><th>最近耗时</th><th>最近错误</th></tr></thead>
         <tbody>${rows || `<tr><td colspan="6" class="empty">暂无服务配置</td></tr>`}</tbody></table></div>
       </div>
@@ -360,6 +416,7 @@
       const latest = s.points.length ? s.points[s.points.length - 1].avg : null;
       return `<div class="chart-box">
         <div class="chart-title"><strong>${esc(METRIC_LABELS[m] || m)} <span class="muted small">${esc(m)}</span></strong><span>最新：${esc(fmtVal(latest))}${esc(s.unit || "")}</span></div>
+        ${chartMetaHtml(s.points || [], ths, s.unit || "")}
         ${chartSvg(s.points || [], { thresholds: ths, unit: s.unit || "", color: m.includes("cpu") ? "#2c6eaa" : m.includes("mem") || m.includes("rss") ? "#7b5ea7" : m.includes("disk") || m.includes("db") ? "#d88a1f" : "#1f7a8c" })}
       </div>`;
     }).join("");
@@ -444,18 +501,243 @@
     } catch (e) { toast(e.message, true); }
   }
 
-  /* ---------- 服务详情 ---------- */
-  async function renderServiceDetail(id) {
+  /* ---------- 日志工作区与服务详情 ---------- */
+  function serviceTabsHtml(id, tab) {
+    const enc = encodeURIComponent(id);
+    return `<div class="tabs service-tabs">
+      <a class="${tab === "logs" ? "active" : ""}" href="#/services/${enc}">日志</a>
+      <a class="${tab === "overview" ? "active" : ""}" href="#/services/${enc}?tab=overview">服务概览</a>
+    </div>`;
+  }
+  function logRangeOptions() {
+    return [[3600000, "最近 1 小时"], [6 * 3600000, "最近 6 小时"], [24 * 3600000, "最近 24 小时"], [7 * 86400000, "最近 7 天"]]
+      .map(([v, t]) => `<option value="${v}" ${Number(state.logs.rangeMs) === v ? "selected" : ""}>${t}</option>`).join("");
+  }
+  function renderLogServiceList(services) {
+    const box = $("#log-service-list");
+    if (!box) return;
+    const kw = (state.logs.serviceFilter || "").trim().toLowerCase();
+    const items = services.filter((s) => s.has_logs).filter((s) => !kw || `${s.name} ${s.id} ${s.group || ""}`.toLowerCase().includes(kw));
+    box.innerHTML = items.length ? items.map((s) => `<button type="button" class="log-service-item ${s.id === state.logs.service ? "active" : ""}" data-service="${esc(s.id)}">
+      <span class="dot ${esc(s.status || "unknown")}"></span>
+      <span class="log-service-name"><strong>${esc(s.name)}</strong><small class="mono">${esc(s.id)}</small></span>
+    </button>`).join("") : `<div class="empty small">没有匹配的服务</div>`;
+    $$(".log-service-item", box).forEach((b) => b.addEventListener("click", () => {
+      if (state.logs.service === b.dataset.service) return;
+      closeLogStream();
+      state.logs.service = b.dataset.service;
+      state.logs.live = false;
+      try { history.replaceState(null, "", "#/logs?service=" + encodeURIComponent(state.logs.service)); } catch (_) {}
+      renderLogWorkspace({ showSidebar: true });
+    }));
+  }
+  async function renderLogs() {
+    await renderLogWorkspace({ showSidebar: true });
+  }
+  async function renderLogWorkspace(opts) {
+    opts = opts || {};
+    const services = await ensureServices();
+    const logServices = services.filter((s) => s.has_logs);
+    if (opts.fixedService) state.logs.service = opts.fixedService;
+    if (!state.logs.service || !services.some((s) => s.id === state.logs.service)) {
+      state.logs.service = (logServices[0] || services[0] || {}).id || null;
+    }
+    if (!state.logs.rangeMs) state.logs.rangeMs = 7 * 86400000;
+    const svc = services.find((s) => s.id === state.logs.service) || { id: state.logs.service || "", name: state.logs.service || "未选择服务", has_logs: false };
+    const side = opts.showSidebar ? `<aside class="card log-side">
+        <div class="section-head"><h3>服务</h3><span class="muted small">${logServices.length} 个日志源</span></div>
+        <input id="log-service-filter" class="log-service-filter" placeholder="筛选服务名称 / ID" value="${esc(state.logs.serviceFilter)}">
+        <div id="log-service-list" class="log-service-list"></div>
+        <div class="log-side-note">静态站点访问日志统一查看 nginx</div>
+      </aside>` : "";
+    const enc = encodeURIComponent(svc.id);
+    const overviewLink = opts.showSidebar
+      ? `<a class="btn sm" href="#/services/${enc}?tab=overview">服务概览</a>`
+      : `<a class="btn sm" href="#/resources?service=${enc}">资源趋势</a>`;
+    $("#content").innerHTML = `${opts.prependHtml || ""}
+      <div class="${opts.showSidebar ? "logs-layout" : "logs-single"}">
+        ${side}
+        <section class="card log-main">
+          <div class="log-head">
+            <div><h3>${esc(svc.name || svc.id)} <span class="muted small mono">${esc(svc.id || "")}</span></h3>
+              <div class="muted small">${svc.has_logs ? `日志路径：${esc((svc.log_paths || []).join("、"))}` : "该服务没有独立日志文件"}</div></div>
+            <div class="log-head-actions">${overviewLink}<a class="btn sm" href="#/overview">返回总览</a></div>
+          </div>
+          <div class="toolbar log-toolbar" id="log-toolbar">
+            <label>时间范围<select id="log-range">${logRangeOptions()}</select></label>
+            <label>级别<select id="log-level">
+              ${["", "ERROR", "FATAL", "WARN", "INFO", "DEBUG", "UNKNOWN"].map((lv) => `<option value="${lv}" ${state.logs.level === lv ? "selected" : ""}>${lv || "全部"}</option>`).join("")}
+            </select></label>
+            <label>关键词<input id="log-q" placeholder="全文搜索（≥3 字走 FTS）" style="width:230px" value="${esc(state.logs.q || "")}"></label>
+            <label class="check-label"><input id="log-live" type="checkbox" ${state.logs.live ? "checked" : ""}> 实时跟随</label>
+            <button id="log-search" class="btn primary">查询</button>
+            <button id="log-reset" class="btn ghost">重置</button>
+            <span id="log-meta" class="muted small"></span>
+          </div>
+          <div id="log-static-note" class="notice hidden"></div>
+          <div id="log-list" class="log-list"><div class="empty">加载中…</div></div>
+          <div class="log-more"><button id="log-more" class="btn hidden">加载更多</button></div>
+        </section>
+      </div>`;
+    if (opts.showSidebar) {
+      renderLogServiceList(services);
+      $("#log-service-filter").addEventListener("input", (e) => { state.logs.serviceFilter = e.target.value; renderLogServiceList(services); });
+    }
+    if (!svc.has_logs) {
+      const tb = $("#log-toolbar");
+      if (tb) tb.classList.add("hidden");
+      const note = $("#log-static-note");
+      note.classList.remove("hidden");
+      note.innerHTML = `该服务是静态站点或没有独立日志文件，访问日志统一采集在 <strong>nginx</strong> 中。<a class="btn sm" href="#/logs?service=nginx">查看 nginx 日志</a>`;
+      $("#log-list").innerHTML = `<div class="empty">暂无独立日志；请查看 nginx 服务日志</div>`;
+      $("#log-meta").textContent = "无独立日志源";
+      return;
+    }
+    const search = () => {
+      state.logs.level = $("#log-level").value;
+      state.logs.q = $("#log-q").value.trim();
+      state.logs.rangeMs = Number($("#log-range").value);
+      loadServiceLogs(svc.id, true).catch((e) => toast(e.message, true));
+    };
+    $("#log-search").addEventListener("click", search);
+    $("#log-q").addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
+    $("#log-level").addEventListener("change", search);
+    $("#log-range").addEventListener("change", search);
+    $("#log-reset").addEventListener("click", () => {
+      state.logs = { service: svc.id, rangeMs: 7 * 86400000, level: "", q: "", live: false, serviceFilter: state.logs.serviceFilter };
+      renderLogWorkspace(opts);
+    });
+    const live = $("#log-live");
+    const syncLive = () => {
+      state.logs.live = live.checked;
+      if (live.checked) startLogStream(svc.id); else closeLogStream();
+    };
+    live.addEventListener("change", syncLive);
+    $("#log-more").addEventListener("click", () => loadMoreLogs(svc.id).catch((e) => toast(e.message, true)));
+    await loadServiceLogs(svc.id, true);
+  }
+  function appendLogRows(items) {
+    const list = $("#log-list");
+    if (!list) return;
+    const html = items.map(logRowHtml).join("");
+    const empty = $(".empty", list);
+    if (empty) empty.remove();
+    list.insertAdjacentHTML("beforeend", html);
+    $$(".log-row", list).forEach((row) => {
+      if (row.dataset.bound) return;
+      row.dataset.bound = "1";
+      row.addEventListener("click", () => { if (/^\d+$/.test(row.dataset.id)) showLogContext(row.dataset.id); });
+    });
+  }
+  async function loadServiceLogs(serviceId, reset) {
+    const list = $("#log-list");
+    if (!list) return;
+    if (reset) {
+      closeLogStream();
+      state.logs.cursor = null;
+      list.innerHTML = `<div class="empty">加载中…</div>`;
+    }
+    const rangeMs = Number(state.logs.rangeMs || 7 * 86400000);
+    const params = new URLSearchParams({ service: serviceId, limit: "200" });
+    const now = Date.now();
+    params.set("from", String(now - rangeMs));
+    params.set("to", String(now));
+    if (state.logs.level) params.set("level", state.logs.level);
+    if (state.logs.q) params.set("q", state.logs.q);
+    if (reset) {
+      const data = await api("/api/logs?" + params.toString());
+      const items = data.items || [];
+      state.logs.cursor = data.next_cursor || null;
+      state.logs.loaded = items.length;
+      list.innerHTML = items.length ? items.map(logRowHtml).join("") : `<div class="empty">该时间范围内没有匹配日志，可切换到最近 7 天或放宽级别/关键词</div>`;
+      $$(".log-row", list).forEach((row) => {
+        if (/^\d+$/.test(row.dataset.id)) row.addEventListener("click", () => showLogContext(row.dataset.id));
+      });
+    }
+    updateLogMeta();
+    const more = $("#log-more");
+    if (more) more.classList.toggle("hidden", !state.logs.cursor);
+    if (state.logs.live) startLogStream(serviceId);
+  }
+  async function loadMoreLogs(serviceId) {
+    if (!state.logs.cursor) return;
+    const params = new URLSearchParams({ service: serviceId, limit: "200", cursor: state.logs.cursor });
+    const now = Date.now();
+    params.set("from", String(now - Number(state.logs.rangeMs || 7 * 86400000)));
+    params.set("to", String(now));
+    if (state.logs.level) params.set("level", state.logs.level);
+    if (state.logs.q) params.set("q", state.logs.q);
+    const data = await api("/api/logs?" + params.toString());
+    const items = data.items || [];
+    state.logs.cursor = data.next_cursor || null;
+    state.logs.loaded = (state.logs.loaded || 0) + items.length;
+    // API 返回按 ts 倒序，加载更多接在已有列表后面（更旧）
+    appendLogRows(items);
+    updateLogMeta();
+    const more = $("#log-more");
+    if (more) more.classList.toggle("hidden", !state.logs.cursor);
+  }
+  function updateLogMeta() {
+    const meta = $("#log-meta");
+    if (!meta) return;
+    const rangeText = Number(state.logs.rangeMs) === 3600000 ? "最近 1 小时" : Number(state.logs.rangeMs) === 6 * 3600000 ? "最近 6 小时" : Number(state.logs.rangeMs) === 24 * 3600000 ? "最近 24 小时" : "最近 7 天";
+    const parts = [`显示 ${state.logs.loaded || 0} 条`, rangeText];
+    if (state.logs.level) parts.push(`级别 ${state.logs.level}`);
+    if (state.logs.q) parts.push(`关键词“${state.logs.q}”`);
+    if (state.logs.cursor) parts.push("可继续加载");
+    meta.textContent = parts.join(" · ");
+  }
+  function logRowHtml(item) {
+    return `<div class="log-row" data-id="${esc(item.id)}">
+      <span class="mono muted">${esc(fmtTime(item.ts, true))}</span>
+      <span class="lv-${esc(item.level)}">${esc(item.level || "UNKNOWN")}</span>
+      <span class="msg">${esc(item.message || item.raw || "")}</span>
+    </div>`;
+  }
+  function startLogStream(serviceId) {
+    closeLogStream();
+    const list = $("#log-list");
+    if (!list) return;
+    const qs = new URLSearchParams({ service: serviceId });
+    if (state.logs.level) qs.set("level", state.logs.level);
+    const es = new EventSource(BASE + "/api/logs/stream?" + qs.toString());
+    state.logSource = es;
+    es.addEventListener("log", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        const entry = Object.assign({}, data.entry || {}, { id: "live-" + Date.now() + "-" + Math.random() });
+        state.logs.loaded = (state.logs.loaded || 0) + 1;
+        const empty = $(".empty", list);
+        if (empty) empty.remove();
+        list.insertAdjacentHTML("afterbegin", logRowHtml(entry));
+        updateLogMeta();
+      } catch (_) {}
+    });
+    es.onerror = () => {};
+  }
+  async function showLogContext(entryId) {
+    try {
+      const d = await api(`/api/logs/${entryId}/context?before=20&after=20`);
+      const all = [...(d.before || []), d.entry, ...(d.after || [])];
+      const html = all.map((x) => `<span class="${x.id === d.entry.id ? "hl" : ""}">${esc(fmtTime(x.ts))} ${esc(x.level)} ${esc(x.message)}</span>`).join("");
+      openModal("日志上下文", `<div class="log-ctx">${html}</div>`);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function renderServiceDetail(id, tab) {
+    if (tab !== "overview") {
+      await renderLogWorkspace({ fixedService: id, showSidebar: false, prependHtml: serviceTabsHtml(id, "logs") });
+      return;
+    }
     const d = await api(`/api/services/${encodeURIComponent(id)}`);
     const svc = d.service, st = d.state || {};
     const healthRows = (d.health_checks || []).map((h) => `<tr><td class="small">${fmtTime(h.ts, true)}</td><td>${h.ok ? badge("正常", "ok") : badge("失败", "bad")}</td><td>${esc(h.status_code || "-")}</td><td>${h.latency_ms !== null && h.latency_ms !== undefined ? fmtVal(h.latency_ms, 0) + " ms" : "-"}</td><td class="small">${esc(h.error || "")}</td></tr>`).join("");
     const deployRows = (d.deployments || []).map((x) => `<tr><td class="small">${fmtTime(x.received_at, true)}</td><td>${esc(x.version || "-")}</td><td>${esc(x.status || "-")}</td><td>${esc(x.action || "-")}</td><td>${esc(x.operator || "-")}</td></tr>`).join("");
     const alertRows = (d.alerts || []).map((a) => `<tr><td class="small">${fmtTime(a.started_at, true)}</td><td>${severityBadge(a.severity)}</td><td>${esc(a.summary || a.rule_id)}</td><td>${alertStatusBadge(a.status)}</td></tr>`).join("");
-    $("#content").innerHTML = `
+    $("#content").innerHTML = `${serviceTabsHtml(id, "overview")}
       <div class="page-section">
         <div class="card">
           <div class="section-head"><h3>${esc(svc.name)} ${statusBadge(st.status || "unknown")}</h3>
-            <div><a class="btn sm" href="#/resources?service=${encodeURIComponent(svc.id)}">查看资源趋势</a></div></div>
+            <div><a class="btn sm" href="#/services/${encodeURIComponent(svc.id)}">查看日志</a> <a class="btn sm" href="#/resources?service=${encodeURIComponent(svc.id)}">查看资源趋势</a></div></div>
           <div class="kv">
             <div>服务 ID</div><div class="mono">${esc(svc.id)}</div>
             <div>分组 / 负责人</div><div>${esc(svc.group || "-")} / ${esc(svc.owner || "-")}</div>
@@ -466,75 +748,11 @@
           </div>
         </div>
       </div>
-      <div class="page-section card">
-        <div class="section-head"><h3>日志</h3><span class="muted small">点击日志行查看上下文</span></div>
-        <div class="toolbar">
-          <label>级别<select id="log-level"><option value="">全部</option><option>ERROR</option><option>WARN</option><option>INFO</option><option>DEBUG</option></select></label>
-          <label>关键词<input id="log-q" placeholder="全文搜索（≥3 字走 FTS）" style="width:220px"></label>
-          <label><input id="log-live" type="checkbox"> 实时跟随</label>
-          <button id="log-search" class="btn primary">查询</button>
-          <span id="log-meta" class="muted small"></span>
-        </div>
-        <div id="log-list" class="log-list"><div class="empty">加载中…</div></div>
-      </div>
       <div class="grid c2 page-section">
         <div class="card"><div class="section-head"><h3>近期健康检查</h3></div><div class="table-wrap"><table><thead><tr><th>时间</th><th>结果</th><th>状态码</th><th>耗时</th><th>错误</th></tr></thead><tbody>${healthRows || `<tr><td colspan="5" class="empty">暂无</td></tr>`}</tbody></table></div></div>
         <div class="card"><div class="section-head"><h3>近期发布</h3></div><div class="table-wrap"><table><thead><tr><th>时间</th><th>版本</th><th>状态</th><th>动作</th><th>操作人</th></tr></thead><tbody>${deployRows || `<tr><td colspan="5" class="empty">暂无</td></tr>`}</tbody></table></div></div>
       </div>
       <div class="page-section card"><div class="section-head"><h3>近期告警</h3></div><div class="table-wrap"><table><thead><tr><th>开始</th><th>级别</th><th>摘要</th><th>状态</th></tr></thead><tbody>${alertRows || `<tr><td colspan="4" class="empty">暂无</td></tr>`}</tbody></table></div></div>`;
-    const search = () => loadServiceLogs(svc.id);
-    $("#log-search").addEventListener("click", search);
-    $("#log-q").addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
-    $("#log-level").addEventListener("change", search);
-    $("#log-live").addEventListener("change", (e) => {
-      if (e.target.checked) startLogStream(svc.id); else closeLogStream();
-    });
-    await loadServiceLogs(svc.id);
-  }
-  async function loadServiceLogs(serviceId) {
-    const list = $("#log-list");
-    if (!list) return;
-    const params = new URLSearchParams({ service: serviceId, from: String(Date.now() - 3600000), to: String(Date.now()), limit: "200" });
-    const level = $("#log-level")?.value; const q = $("#log-q")?.value.trim();
-    if (level) params.set("level", level);
-    if (q) params.set("q", q);
-    const data = await api("/api/logs?" + params.toString());
-    const items = data.items || [];
-    list.innerHTML = items.length ? items.map(logRowHtml).join("") : `<div class="empty">最近 1 小时没有匹配日志</div>`;
-    const meta = $("#log-meta");
-    if (meta) meta.textContent = `显示 ${items.length} 条${data.next_cursor ? "（可继续加载）" : ""}`;
-    $$(".log-row", list).forEach((row) => row.addEventListener("click", () => showLogContext(row.dataset.id)));
-  }
-  function logRowHtml(item) {
-    return `<div class="log-row" data-id="${item.id}">
-      <span class="mono muted">${esc(fmtTime(item.ts, true))}</span>
-      <span class="lv-${esc(item.level)}">${esc(item.level)}</span>
-      <span class="msg">${esc(item.message)}</span>
-    </div>`;
-  }
-  function startLogStream(serviceId) {
-    closeLogStream();
-    const list = $("#log-list");
-    if (!list) return;
-    const es = new EventSource(BASE + "/api/logs/stream?service=" + encodeURIComponent(serviceId));
-    state.logSource = es;
-    es.addEventListener("log", (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        const entry = data.entry || {};
-        const empty = $(".empty", list); if (empty) empty.remove();
-        list.insertAdjacentHTML("afterbegin", logRowHtml(Object.assign({ id: "live-" + Date.now() + "-" + Math.random() }, entry)));
-      } catch (_) {}
-    });
-    es.onerror = () => { /* 浏览器自动重连 */ };
-  }
-  async function showLogContext(entryId) {
-    try {
-      const d = await api(`/api/logs/${entryId}/context?before=20&after=20`);
-      const all = [...(d.before || []), d.entry, ...(d.after || [])];
-      const html = all.map((x) => `<span class="${x.id === d.entry.id ? "hl" : ""}">${esc(fmtTime(x.ts))} ${esc(x.level)} ${esc(x.message)}</span>`).join("");
-      openModal("日志上下文", `<div class="log-ctx">${html}</div>`);
-    } catch (e) { toast(e.message, true); }
   }
 
   /* ---------- 平台自检 ---------- */
@@ -551,6 +769,7 @@
         <div class="card kpi"><h4>采集延迟</h4><div class="value">${fmtVal(metrics.log_ingest_lag_ms, 0)}<span class="small"> ms</span></div><div class="sub">日志行数 ${fmtVal(metrics.log_rows, 0)}</div></div>
         <div class="card kpi"><h4>通知失败（5 分钟）</h4><div class="value" style="color:${metrics.log_notify_failures > 0 ? "var(--bad)" : "var(--ok)"}">${fmtVal(metrics.log_notify_failures, 0)}</div><div class="sub">告警评估耗时 ${fmtVal(metrics.log_alert_eval_ms)} ms</div></div>
       </div>
+      <div class="notice page-section">数值说明：日志行数与数据库体积包含首次接入时的历史日志回填，以及 SQLite FTS5 全文索引占用；平台进程内存包含 Python 运行时与 SQLite 页缓存，属于常驻开销。历史日志会按保留策略滚动清理，当前为 7 天。</div>
       <div class="page-section card">
         <div class="section-head"><h3>平台自身资源趋势（最近 1 小时）</h3></div>
         <div id="self-charts" class="grid c2"><div class="empty">加载中…</div></div>
@@ -575,7 +794,10 @@
       const qs = new URLSearchParams({ service: "_log", metric: "log_process_cpu_percent,log_process_rss_mb,log_db_size_mb,log_ingest_lag_ms", from: String(from), to: String(to), step: "auto" });
       const data = await api("/api/metrics/query?" + qs.toString());
       const box = $("#self-charts"); if (!box) return;
-      box.innerHTML = (data.series || []).map((s) => chartCard(METRIC_LABELS[s.metric] || s.metric, s.points || [], (data.thresholds || []).filter((t) => t.metric === s.metric), s.unit || "")).join("");
+      box.innerHTML = (data.series || []).map((s) => {
+        const ths = (data.thresholds || []).filter((t) => t.metric === s.metric);
+        return chartCard(METRIC_LABELS[s.metric] || s.metric, s.points || [], ths, s.unit || "", s.metric.includes("cpu") ? "#2c6eaa" : s.metric.includes("mem") || s.metric.includes("rss") ? "#7b5ea7" : s.metric.includes("disk") || s.metric.includes("db") ? "#d88a1f" : "#1f7a8c");
+      }).join("");
     } catch (e) { const box = $("#self-charts"); if (box) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
 
@@ -641,7 +863,6 @@
   }
   function closeModal() { $("#modal").classList.add("hidden"); $("#modal-body").innerHTML = ""; }
 
-  // 路由变化时维护 state.route，便于定时器判断
-  window.addEventListener("hashchange", () => { state.route = parseHash().path.split("/")[0]; });
+  // 路由变化时由 route() 维护 state.route，便于定时器判断
   boot();
 })();

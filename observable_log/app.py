@@ -391,6 +391,8 @@ def create_app(
                     "description": svc.description,
                     "tags": svc.tags,
                     "systemd_unit": svc.systemd_unit,
+                    "log_paths": list(svc.log_paths),
+                    "has_logs": bool(svc.log_paths),
                     "status": status,
                     "since": st["since"] if st else None,
                     "last_ok_at": st["last_ok_at"] if st else None,
